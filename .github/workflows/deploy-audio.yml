@@ -1,0 +1,81 @@
+name: deploy-audio
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag that holds the audio bundle
+        required: true
+        default: audio-1
+      asset:
+        description: Bundle file name (tar.gz with index.json + audio/*.mp3)
+        required: true
+        default: emilia-audio-1.tar.gz
+  push:
+    branches: [main]
+    paths:
+      - 'index.html'
+      - '.github/workflows/deploy-audio.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download audio bundle
+        env:
+          TAG: ${{ inputs.tag || 'audio-1' }}
+          ASSET: ${{ inputs.asset || 'emilia-audio-1.tar.gz' }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ASSET}"
+          mkdir -p bundle
+          echo "[dl] $url"
+          if ! curl -fsSL --retry 3 --retry-delay 3 -o "bundle/${ASSET}" "$url"; then
+            echo "[dl] primary failed, try mirror"
+            curl -fsSL --retry 3 --retry-delay 3 -o "bundle/${ASSET}" "https://ghfast.top/${url}"
+          fi
+          ls -l bundle
+
+      - name: Compose site
+        env:
+          ASSET: ${{ inputs.asset || 'emilia-audio-1.tar.gz' }}
+        run: |
+          set -euo pipefail
+          mkdir -p site
+          tar xzf "bundle/${ASSET}" -C site
+          test -f site/index.json
+          test -d site/audio
+          cp index.html site/index.html
+          touch site/.nojekyll
+          count=$(python3 -c "import json;print(json.load(open('site/index.json'))['count'])")
+          total=$(du -sb site | cut -f1)
+          echo "[site] files=$(find site -type f | wc -l) count=${count} bytes=${total}"
+          n=$(ls site/audio/*.mp3 | wc -l)
+          test "$n" -ge "$count"
+          echo "### Audio site: ${count} clips, ${n} mp3, $(du -sh site/audio | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
